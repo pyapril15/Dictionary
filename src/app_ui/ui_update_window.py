@@ -1,21 +1,26 @@
 """
 Update dialog window for the Dictionary application.
 
-This module provides a Qt-based update dialog that:
-- Notifies the user of available updates.
-- Displays update details.
-- Handles the update download process via UpdateManager.
-- Uses a progress bar to show real-time progress.
+Displays available or mandatory update details, streams download progress,
+surfaces error/cancellation status messages, and allows cancelling an active
+download cleanly.
 """
 
 from abc import ABC, abstractmethod
-from typing import Optional, Tuple, Dict, Any
+from typing import Any, Dict, Optional, Tuple
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QLinearGradient, QColor, QPalette, QBrush
+from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPalette
 from PySide6.QtWidgets import (
-    QDialog, QLabel, QPushButton, QVBoxLayout, QProgressBar,
-    QMessageBox, QScrollArea, QWidget
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
 )
 
 from src.app_logic.log import Log
@@ -24,33 +29,20 @@ from src.utils.meta import MetaQObjectABC
 
 
 class AbstractUpdateWindow(QDialog, ABC, metaclass=MetaQObjectABC):
-    """
-    Abstract base class for the update dialog window.
-    Defines the structure and required methods for UI setup and signal handling.
-    """
+    """Abstract base class defining structure and signals for the update dialog."""
 
     update_started = Signal()
     update_finished = Signal()
 
     def __init__(
-            self,
-            update_info: Dict[str, Any],
-            update_file_url: Optional[str],
-            versions: Tuple[str, str],
-            log: Log,
-            is_discontinued: bool = False,
-            parent: Optional[QWidget] = None
+        self,
+        update_info: Dict[str, Any],
+        update_file_url: Optional[str],
+        versions: Tuple[str, str],
+        log: Log,
+        is_discontinued: bool = False,
+        parent: Optional[QWidget] = None,
     ) -> None:
-        """
-        Initialize the abstract dialog window.
-
-        Args:
-            update_info (dict): Metadata about the update (title, body).
-            update_file_url (str | None): Direct download URL of the update file.
-            versions (tuple): Tuple of (current_version, latest_version).
-            is_discontinued (bool): If True, forces the update dialog to block the user.
-            parent (QWidget | None): Optional parent QWidget.
-        """
         super().__init__(parent)
         self.update_info = update_info
         self.update_file_url = update_file_url
@@ -60,7 +52,7 @@ class AbstractUpdateWindow(QDialog, ABC, metaclass=MetaQObjectABC):
         self.update_manager: Optional[UpdateManager] = None
 
         self.setWindowTitle("Update Required" if self._is_discontinued else "Update Available")
-        self.setFixedSize(400, 300)
+        self.setFixedSize(440, 360)
 
         self._init_ui()
         self._init_signals()
@@ -69,12 +61,11 @@ class AbstractUpdateWindow(QDialog, ABC, metaclass=MetaQObjectABC):
             self._init_update_manager()
 
     def showEvent(self, event) -> None:
-        """Apply gradient background when the dialog is shown."""
+        """Apply a vertical gradient background when the dialog is displayed."""
         super().showEvent(event)
         self._apply_gradient_background()
 
     def _init_ui(self) -> None:
-        """Initialize UI components (implemented by subclasses)."""
         self._create_labels()
         self._create_scroll_area()
         self._create_progress_bar()
@@ -82,177 +73,319 @@ class AbstractUpdateWindow(QDialog, ABC, metaclass=MetaQObjectABC):
         self._assemble_layout()
 
     def _init_signals(self) -> None:
-        """Setup signals between update manager and UI."""
         if self.update_manager:
             self._connect_signals()
 
     def _init_update_manager(self) -> None:
-        """Initialize the UpdateManager if a valid URL is provided."""
-        self.update_manager = UpdateManager(self.update_file_url, self.versions[1], self._log)
+        if self.update_file_url is None:
+            return
+        self.update_manager = UpdateManager(
+            self.update_file_url,
+            self.versions[1],
+            self._log,
+            parent=self,
+        )
         self._connect_signals()
 
     def _apply_gradient_background(self) -> None:
-        """Apply a vertical color gradient background to the dialog."""
         palette = QPalette()
         gradient = QLinearGradient(0, 0, 0, self.height())
         gradient.setColorAt(0, QColor("#FFDEE9"))
         gradient.setColorAt(1, QColor("#B5FFFC"))
         palette.setBrush(QPalette.Window, QBrush(gradient))
         self.setPalette(palette)
+        self.setAutoFillBackground(True)
 
     @abstractmethod
     def _create_labels(self) -> None:
-        """Create title and version information labels."""
-        pass
+        """Create title, version, and status labels."""
 
     @abstractmethod
     def _create_scroll_area(self) -> None:
-        """Create scrollable area to show update description."""
-        pass
+        """Create scrollable area for release notes."""
 
     @abstractmethod
     def _create_progress_bar(self) -> None:
-        """Create and style the update progress bar."""
-        pass
+        """Create the download progress bar."""
 
     @abstractmethod
     def _create_buttons(self) -> None:
-        """Create and style buttons for update interaction."""
-        pass
+        """Create action buttons."""
 
     @abstractmethod
     def _assemble_layout(self) -> None:
-        """Assemble all UI components into the layout."""
-        pass
+        """Assemble UI widgets into the dialog layout."""
 
     @abstractmethod
     def _connect_signals(self) -> None:
-        """Connect update manager signals to UI elements."""
-        pass
+        """Connect UpdateManager signals to UI slots."""
 
 
 class UpdateWindow(AbstractUpdateWindow):
-    """
-    Concrete implementation of the update dialog.
-    Handles user interaction, update logic, and UI rendering.
-    """
+    """Concrete update dialog supporting progress, status errors, and cancellation."""
 
-    def __init__(self, update_info: Dict[str, Any], update_file_url: Optional[str], versions: Tuple[str, str],
-                 is_discontinued: bool, log: Log):
-        super().__init__(update_info, update_file_url, versions, log, is_discontinued)
-
+    def __init__(
+        self,
+        update_info: Dict[str, Any],
+        update_file_url: Optional[str],
+        versions: Tuple[str, str],
+        is_discontinued: bool,
+        log: Log,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         self._log_update = log.update
+        self._is_downloading = False
+        self._signals_connected = False
+        super().__init__(
+            update_info,
+            update_file_url,
+            versions,
+            log,
+            is_discontinued,
+            parent=parent,
+        )
 
     def _create_labels(self) -> None:
-        """Create title and version info labels with styling."""
         title = "Update Required" if self._is_discontinued else "Update Available"
         version_text = (
-            f"This version {self.versions[0]} is discontinued. Please update."
-            if self._is_discontinued else f"Current Version: {self.versions[0]}\nLatest Version: {self.versions[1]}"
+            f"Version {self.versions[0]} is discontinued. Please update to {self.versions[1]}."
+            if self._is_discontinued
+            else f"Current Version: {self.versions[0]}\nLatest Version: {self.versions[1]}"
         )
 
         self.title_label = QLabel(title, alignment=Qt.AlignCenter)
-        self.title_label.setStyleSheet("font-size: 18px; font-weight: bold; color: #333;")
+        self.title_label.setStyleSheet(
+            "background: transparent; font-size: 18px; font-weight: bold; color: #1f2937;"
+        )
 
         self.version_label = QLabel(version_text, alignment=Qt.AlignCenter)
-        self.version_label.setStyleSheet("font-size: 14px; color: #555;")
+        self.version_label.setWordWrap(True)
+        self.version_label.setStyleSheet(
+            "background: transparent; font-size: 13px; color: #374151;"
+        )
+
+        self.status_label = QLabel("", alignment=Qt.AlignCenter)
+        self.status_label.setObjectName("update_status_label")
+        self.status_label.setWordWrap(True)
+        self.status_label.setStyleSheet(
+            "background: transparent; font-size: 12px; color: #334155;"
+        )
 
     def _create_scroll_area(self) -> None:
-        """Create scrollable description area from update_info['body']."""
         description = self.update_info.get("body", "")
         self.scroll_area: Optional[QScrollArea] = None
 
         if description:
             self.scroll_area = QScrollArea()
             self.scroll_area.setWidgetResizable(True)
+            self.scroll_area.setStyleSheet(
+                "QScrollArea { background: #ffffff; border: 1px solid #d1d5db; "
+                "border-radius: 6px; }"
+            )
 
             self.description_label = QLabel(description)
-            self.description_label.setStyleSheet("font-size: 12px; color: #444; background: #fff;")
+            self.description_label.setStyleSheet(
+                "font-size: 12px; color: #374151; background: #ffffff; padding: 6px;"
+            )
             self.description_label.setWordWrap(True)
 
             scroll_content = QWidget()
+            scroll_content.setStyleSheet("background: #ffffff;")
             scroll_layout = QVBoxLayout(scroll_content)
+            scroll_layout.setContentsMargins(6, 6, 6, 6)
             scroll_layout.addWidget(self.description_label)
 
             self.scroll_area.setWidget(scroll_content)
 
     def _create_progress_bar(self) -> None:
-        """Create and style a horizontal progress bar for downloads."""
         self.progress_bar = QProgressBar()
         self.progress_bar.setValue(0)
-        self.progress_bar.setStyleSheet("""
-            QProgressBar { border-radius: 8px; height: 15px; background-color: #eee; }
-            QProgressBar::chunk { background-color: #5cb85c; border-radius: 8px; }
-        """)
+        self.progress_bar.setStyleSheet(
+            """
+            QProgressBar {
+                border: 1px solid #d1d5db;
+                border-radius: 6px;
+                height: 18px;
+                background-color: #f3f4f6;
+                text-align: center;
+                color: #1f2937;
+            }
+            QProgressBar::chunk {
+                background-color: #22c55e;
+                border-radius: 5px;
+            }
+            """
+        )
 
     def _create_buttons(self) -> None:
-        """Create the 'Update Now' button with styling and logic."""
         self.update_now_btn = QPushButton("Update Now")
         self.update_now_btn.setEnabled(self.update_file_url is not None)
         self.update_now_btn.setStyleSheet(
-            "background-color: #5cb85c; color: white; font-size: 14px; padding: 6px; border-radius: 5px;"
+            """
+            QPushButton {
+                background-color: #16a34a;
+                color: #ffffff;
+                font-size: 13px;
+                font-weight: 600;
+                padding: 8px 14px;
+                border-radius: 6px;
+                border: none;
+            }
+            QPushButton:hover {
+                background-color: #15803d;
+            }
+            QPushButton:disabled {
+                background-color: #9ca3af;
+                color: #f3f4f6;
+            }
+            """
         )
         self.update_now_btn.clicked.connect(self._on_update_clicked)
 
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setStyleSheet(
+            """
+            QPushButton {
+                background-color: #e5e7eb;
+                color: #1f2937;
+                font-size: 13px;
+                font-weight: 600;
+                padding: 8px 14px;
+                border-radius: 6px;
+                border: 1px solid #d1d5db;
+            }
+            QPushButton:hover {
+                background-color: #d1d5db;
+            }
+            QPushButton:disabled {
+                color: #9ca3af;
+            }
+            """
+        )
+        self.cancel_btn.clicked.connect(self._on_cancel_clicked)
+
     def _assemble_layout(self) -> None:
-        """Add all widgets into a vertical layout for the dialog."""
         layout = QVBoxLayout()
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
         layout.addWidget(self.title_label)
         layout.addWidget(self.version_label)
         if self.scroll_area:
-            layout.addWidget(self.scroll_area)
+            layout.addWidget(self.scroll_area, stretch=1)
         layout.addWidget(self.progress_bar)
-        layout.addWidget(self.update_now_btn)
+        layout.addWidget(self.status_label)
+
+        button_row = QHBoxLayout()
+        button_row.setSpacing(10)
+        button_row.addWidget(self.update_now_btn)
+        button_row.addWidget(self.cancel_btn)
+        layout.addLayout(button_row)
+
         self.setLayout(layout)
 
     def _connect_signals(self) -> None:
-        """Link progress and completion signals from UpdateManager."""
-        if self.update_manager:
+        if self.update_manager and not self._signals_connected:
             self.update_manager.progress_signal.connect(self.progress_bar.setValue)
+            self.update_manager.status_signal.connect(self._on_status_message)
             self.update_manager.download_complete_signal.connect(self._on_update_complete)
+            self._signals_connected = True
+
+    def _set_status(self, message: str, color: str = "#334155") -> None:
+        self.status_label.setStyleSheet(
+            f"background: transparent; font-size: 12px; color: {color};"
+        )
+        self.status_label.setText(message)
+
+    def _on_status_message(self, message: str) -> None:
+        """Surface download errors or cancellation feedback and restore controls."""
+        self._is_downloading = False
+        lower_message = message.lower()
+        if "cancel" in lower_message:
+            self._log_update.info("Update download status: %s", message)
+            self._set_status(message, color="#92400e")
+        else:
+            self._log_update.error("Update download error: %s", message)
+            self._set_status(message, color="#b91c1c")
+
+        self.progress_bar.setValue(0)
+        self.update_now_btn.setEnabled(self.update_file_url is not None)
+        self.cancel_btn.setEnabled(True)
+        self.cancel_btn.setText("Close")
 
     def _on_update_clicked(self) -> None:
-        """
-        Handle the 'Update Now' button click.
-
-        Shows confirmation dialog and initiates the update process.
-        """
         try:
             self._log_update.info("User clicked 'Update Now'.")
             confirm = QMessageBox.question(
-                self, "Confirm Update",
+                self,
+                "Confirm Update",
                 f"Are you sure you want to update to version {self.versions[1]}?",
-                QMessageBox.Yes | QMessageBox.No
+                QMessageBox.Yes | QMessageBox.No,
             )
 
             if confirm == QMessageBox.No:
                 self._log_update.info("User declined update.")
                 return
 
-            self.update_started.emit()
-            self.update_now_btn.setEnabled(False)
-            self.progress_bar.setValue(0)
-
             if not self.update_manager:
                 self._init_update_manager()
 
+            if not self.update_manager:
+                self._set_status("No downloadable update file is available.", color="#b91c1c")
+                return
+
+            self._is_downloading = True
+            self.update_started.emit()
+            self.update_now_btn.setEnabled(False)
+            self.cancel_btn.setEnabled(True)
+            self.cancel_btn.setText("Cancel")
+            self.progress_bar.setValue(0)
+            self._set_status(f"Downloading version {self.versions[1]}...", color="#334155")
+
             self.update_manager.start_update()
             self._log_update.info("Update process started.")
-        except Exception as e:
-            self._log_update.exception("Error on update button click: %s", e)
-            QMessageBox.critical(self, "Update Error", "An error occurred while starting the update.")
+        except Exception as exc:
+            self._is_downloading = False
+            self.update_now_btn.setEnabled(self.update_file_url is not None)
+            self.cancel_btn.setEnabled(True)
+            self.cancel_btn.setText("Close")
+            self._set_status(f"Failed to start update: {exc}", color="#b91c1c")
+            self._log_update.exception("Error on update button click: %s", exc)
+            QMessageBox.critical(
+                self,
+                "Update Error",
+                "An error occurred while starting the update.",
+            )
+
+    def _on_cancel_clicked(self) -> None:
+        """Cancel an active download or close the dialog when idle."""
+        if self._is_downloading and self.update_manager:
+            self._log_update.info("User requested update cancellation.")
+            self.cancel_btn.setEnabled(False)
+            self._set_status("Cancelling download...", color="#92400e")
+            self.update_manager.cancel_update()
+            return
+        self.reject()
 
     def _on_update_complete(self) -> None:
-        """
-        Handle completion of the update process.
-
-        Closes the dialog and notifies the user.
-        """
         try:
+            self._is_downloading = False
             self._log_update.info("Update download complete.")
-            QMessageBox.information(self, "Update Complete", "The update has been downloaded successfully.")
+            self._set_status("Download complete.", color="#15803d")
+            QMessageBox.information(
+                self,
+                "Update Complete",
+                "The update has been downloaded successfully.",
+            )
             self.update_finished.emit()
-            self.close()
-        except Exception as e:
-            self._log_update.exception("Error completing update: %s", e)
+            self.accept()
+        except Exception as exc:
+            self._log_update.exception("Error completing update: %s", exc)
+            self._set_status(f"Error completing update: {exc}", color="#b91c1c")
             QMessageBox.critical(self, "Error", "An error occurred after the update completed.")
+
+    def closeEvent(self, event) -> None:
+        """Cancel any active download before closing the window."""
+        if self._is_downloading and self.update_manager:
+            self.update_manager.cancel_update()
+            self._is_downloading = False
+        super().closeEvent(event)

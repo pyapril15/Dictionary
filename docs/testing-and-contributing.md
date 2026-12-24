@@ -47,12 +47,17 @@ pytest
 - Preserve backwards compatibility for any public methods, dict shapes, or Qt signals consumed by `src/app_ui/`.
 - Do not commit runtime artifacts (`dist/`, `build/`, `*.exe`, `*.log`, `.venv/`, `release.json`, `response.json`).
 
-## Current Open Items (Frontend)
+## Completed Frontend Refinements
+
+- `UpdateManager.status_signal` connected to a status label in `UpdateWindow` with working Cancel/Close handling.
+- Case-insensitive `MainWindow.on_text_changed`, `search_item.returnPressed` binding, `"List of definitions"` tooltip fix, and unused `self._current_word` removed.
+- `resources/styles/stylesheet.qss` syntax fixed, unsupported web CSS properties removed, `#Form`-scoped gradient, and `QListView#completer_popup` selector applied.
+- Background `QThread` workers for WordNet initialization/lookups and async daemon-thread startup update checks bridged onto the Qt event loop.
+- Extended WordNet data (part of speech, synonyms, antonyms) rendered in `MainWindow` with fallback to standard definitions/examples.
+
+## Remaining Minor Items
 
 Tracked in [PROJECT_STATUS.md](../PROJECT_STATUS.md):
-- Connect `UpdateManager.status_signal` in `UpdateWindow` to display download errors/cancellation.
-- Lowercase `cleaned_text` in `MainWindow.on_text_changed` for consistent cache lookup.
-- Bind `search_item.returnPressed` and fix minor UI typos/unused fields (`"List of definations"`, `self._current_word`).
-- Clean up `resources/styles/stylesheet.qss` (line 36 comment syntax, unsupported CSS properties, `QCompleter` popup selector).
-- Move startup update checks and WordNet downloads/lookups off the GUI thread.
-- Render `Dictionary.fetch_extended()` data (part of speech, synonyms, antonyms) in the UI.
+- Optionally convert `IMainWindow` to inherit from `ABC`.
+- Add headless Qt widget tests (`QT_QPA_PLATFORM=offscreen`).
+- Restore or remove reference to the missing `dictionary.ui` Qt Designer file.

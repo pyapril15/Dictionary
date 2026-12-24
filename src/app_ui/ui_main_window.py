@@ -24,7 +24,7 @@ class Ui_Form(object):
     def setupUi(self, Form):
         if not Form.objectName():
             Form.setObjectName(u"Form")
-        Form.resize(356, 374)
+        Form.resize(460, 500)
         Form.setStyleSheet(u"")
         self.gridLayout = QGridLayout(Form)
         self.gridLayout.setObjectName(u"gridLayout")
@@ -79,7 +79,7 @@ class Ui_Form(object):
         self.listWidget.setObjectName(u"listWidget")
         self.listWidget.setFont(font)
         self.listWidget.setStyleSheet(u"")
-        self.listWidget.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.listWidget.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.listWidget.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.listWidget.setAutoScroll(False)
         self.listWidget.setAutoScrollMargin(1)
@@ -109,11 +109,8 @@ class Ui_Form(object):
         self.search_item_btn.setToolTip(QCoreApplication.translate("Form", u"Search", None))
 #endif // QT_CONFIG(tooltip)
         self.search_item_btn.setText("")
-#if QT_CONFIG(shortcut)
-        self.search_item_btn.setShortcut(QCoreApplication.translate("Form", u"Enter", None))
-#endif // QT_CONFIG(shortcut)
 #if QT_CONFIG(tooltip)
-        self.listWidget.setToolTip(QCoreApplication.translate("Form", u"List of definations", None))
+        self.listWidget.setToolTip(QCoreApplication.translate("Form", u"List of definitions", None))
 #endif // QT_CONFIG(tooltip)
     # retranslateUi
 

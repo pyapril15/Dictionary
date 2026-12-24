@@ -2,11 +2,13 @@
 
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from src.app_logic.app_config import AppConfig
 from src.app_logic.log import Log
@@ -15,20 +17,34 @@ from src.app_ui.main_window import MainWindow
 from src.app_ui.ui_update_window import UpdateWindow
 
 
-class DictionaryApp:
-    """Encapsulates application setup, update orchestration, and the Qt event loop."""
+class _UpdateCheckBridge(QObject):
+    """Marshals background update check results onto the Qt main event loop."""
+
+    update_found = Signal(dict, str, tuple)
+    discontinued_found = Signal(dict, str, tuple)
+    discontinued_no_update = Signal()
+
+
+class DictionaryApp(QObject):
+    """Encapsulates application setup, async update checks, and the Qt event loop."""
 
     def __init__(self, config: AppConfig, log: Log) -> None:
         self._config = config
         self._log = log
         self._logger_app = log.app
         self._logger_update = log.update
+        self._is_closing = False
 
         try:
             self._logger_app.info("Initializing DictionaryApp instance.")
             self._app: QApplication = QApplication(sys.argv)
+            super().__init__(self._app)
             self._window: Optional[MainWindow] = None
             self._update_utility: UpdateUtility = UpdateUtility(config, log)
+            self._update_bridge = _UpdateCheckBridge(self)
+            self._update_bridge.update_found.connect(self._on_update_found)
+            self._update_bridge.discontinued_found.connect(self._on_discontinued_found)
+            self._update_bridge.discontinued_no_update.connect(self._on_discontinued_no_update)
             self._initialize_app()
         except Exception as exc:
             self._logger_app.exception("Critical failure during app initialization: %s", exc)
@@ -43,25 +59,34 @@ class DictionaryApp:
         except Exception as exc:
             self._logger_app.exception("Error during UI setup: %s", exc)
 
-        try:
-            self._logger_app.info("Checking update status.")
-            if self._update_utility.is_version_discontinued():
-                self._logger_update.warning(
-                    "Application version %s is discontinued. Initiating forced update.",
-                    self._config.app_version,
-                )
-                started = self._update_utility.update_for_discontinued(
-                    self._on_discontinued_found
-                )
-                if not started:
-                    self._logger_update.critical(
-                        "No valid update available for discontinued version. Exiting."
+    def _start_async_update_check(self) -> None:
+        """Check GitHub Releases on a daemon thread so startup never blocks."""
+        self._logger_app.info("Starting background update check.")
+
+        def run_check() -> None:
+            try:
+                if self._update_utility.is_version_discontinued():
+                    self._logger_update.warning(
+                        "Application version %s is discontinued. Resolving forced update.",
+                        self._config.app_version,
                     )
-                    sys.exit(1)
-            else:
-                self._update_utility.check_for_updates(self._on_update_found)
-        except Exception as exc:
-            self._logger_update.exception("Failed to check for updates: %s", exc)
+                    started = self._update_utility.update_for_discontinued(
+                        lambda release, url, versions: self._update_bridge.discontinued_found.emit(
+                            release, url, versions
+                        )
+                    )
+                    if not started:
+                        self._update_bridge.discontinued_no_update.emit()
+                else:
+                    self._update_utility.check_for_updates(
+                        lambda release, url, versions: self._update_bridge.update_found.emit(
+                            release, url, versions
+                        )
+                    )
+            except Exception as exc:
+                self._logger_update.exception("Background update check failed: %s", exc)
+
+        threading.Thread(target=run_check, name="UpdateCheckThread", daemon=True).start()
 
     def _load_stylesheet(self) -> None:
         try:
@@ -94,6 +119,8 @@ class DictionaryApp:
         update_url: str,
         version_tuple: tuple[str, str],
     ) -> None:
+        if self._is_closing:
+            return
         try:
             current_version, target_version = version_tuple
             self._logger_update.info(
@@ -101,7 +128,14 @@ class DictionaryApp:
                 current_version,
                 target_version,
             )
-            update_dialog = UpdateWindow(release_info, update_url, version_tuple, False, self._log)
+            update_dialog = UpdateWindow(
+                release_info,
+                update_url,
+                version_tuple,
+                False,
+                self._log,
+                parent=self._window,
+            )
 
             def handle_success() -> None:
                 downloaded_exe = self._resolve_downloaded_exe_path(update_dialog, target_version)
@@ -124,6 +158,8 @@ class DictionaryApp:
         update_url: str,
         version_tuple: tuple[str, str],
     ) -> None:
+        if self._is_closing:
+            return
         try:
             current_version, target_version = version_tuple
             self._logger_update.info(
@@ -131,11 +167,18 @@ class DictionaryApp:
                 current_version,
                 target_version,
             )
-            update_dialog = UpdateWindow(release_info, update_url, version_tuple, True, self._log)
+            update_dialog = UpdateWindow(
+                release_info,
+                update_url,
+                version_tuple,
+                True,
+                self._log,
+                parent=self._window,
+            )
 
             def handle_close() -> None:
                 self._logger_update.warning("User declined mandatory update. Exiting application.")
-                sys.exit(0)
+                self._app.exit(0)
 
             def handle_success() -> None:
                 downloaded_exe = self._resolve_downloaded_exe_path(update_dialog, target_version)
@@ -152,7 +195,18 @@ class DictionaryApp:
             update_dialog.exec()
         except Exception as exc:
             self._logger_update.exception("Error during forced update process: %s", exc)
-            sys.exit(1)
+            self._app.exit(1)
+
+    def _on_discontinued_no_update(self) -> None:
+        if self._is_closing:
+            return
+        self._logger_update.critical("No valid update available for discontinued version. Exiting.")
+        QMessageBox.critical(
+            self._window,
+            "Update Required",
+            "This version is discontinued and no downloadable update was found.",
+        )
+        self._app.exit(1)
 
     def _schedule_self_delete(
         self,
@@ -201,9 +255,10 @@ class DictionaryApp:
             self._logger_app.exception("Failed to schedule self-deletion after update: %s", exc)
             return
 
-        sys.exit(0)
+        self._app.exit(0)
 
     def _on_close(self) -> None:
+        self._is_closing = True
         self._logger_app.info("Application is closing. Performing cleanup.")
 
     def run(self) -> None:
@@ -211,6 +266,7 @@ class DictionaryApp:
             self._logger_app.info("Creating and displaying main window.")
             self._window = MainWindow(self._config, self._log)
             self._window.show()
+            QTimer.singleShot(0, self._start_async_update_check)
             self._logger_app.info("Main event loop started.")
             sys.exit(self._app.exec())
         except Exception as exc:
