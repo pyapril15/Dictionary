@@ -1,217 +1,288 @@
-"""
-GitHub update service for the Dictionary application.
+"""GitHub Releases update checker with offline safety and semver comparison."""
 
-Provides a secure, extensible mechanism to check for updates using the GitHub
-Releases API. Implements clean OOP design with abstraction, encapsulation,
-and detailed, structured logging.
-"""
-
-import sys
 from abc import ABC, abstractmethod
-from typing import Optional, Tuple, Set, Dict, Any, Callable, Final
+from typing import Any, Callable, Dict, Final, List, Optional, Set, Tuple
 
 import requests
+from packaging.version import InvalidVersion
+from packaging.version import parse as parse_version
 
 from src.app_logic.app_config import AppConfig
 from src.app_logic.log import Log
 
+UpdateCallback = Callable[[Dict[str, Any], str, Tuple[str, str]], None]
+
+
+def is_newer_version(candidate_version: str, current_version: str) -> bool:
+    """Return True when ``candidate_version`` is strictly newer than ``current_version``."""
+    try:
+        return parse_version(candidate_version.lstrip("v")) > parse_version(
+            current_version.lstrip("v")
+        )
+    except InvalidVersion:
+        return False
+
 
 class AbstractGitHubService(ABC):
-    """
-    Abstract base class defining the GitHub update service interface.
-    """
+    """Abstract interface for querying GitHub release metadata."""
 
     @abstractmethod
     def get_latest_release(self) -> Optional[Dict[str, Any]]:
-        """
-        Fetch the most recent release metadata from GitHub.
-
-        Returns:
-            Optional[Dict[str, Any]]: The latest release JSON data if successful, else None.
-        """
-        pass
+        """Return the most recent release payload, or None if unavailable."""
 
     @abstractmethod
-    def get_all_versions(self) -> Set[str]:
-        """
-        Retrieve all available version tags from GitHub releases.
-
-        Returns:
-            Set[str]: Set of all version strings, stripped of "v" prefix.
-        """
-        pass
+    def get_all_versions(self) -> Optional[Set[str]]:
+        """Return all published version tags (without 'v' prefix), or None on API error."""
 
     @abstractmethod
-    def get_update_info(self) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
-        """
-        Retrieve release metadata, executable download URL, and version string.
-
-        Returns:
-            Tuple[
-                Optional[Dict[str, Any]],  # Release JSON
-                Optional[str],             # .exe asset download URL
-                Optional[str]              # Version string (e.g., "1.2.3")
-            ]
-        """
-        pass
+    def get_update_info(
+        self,
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+        """Return ``(release_json, exe_download_url, version_string)``."""
 
 
 class GitHubUpdateService(AbstractGitHubService):
-    """
-    Concrete implementation of the AbstractGitHubService using GitHub Releases API.
-    Handles communication, response parsing, and asset extraction.
-    """
+    """GitHub Releases client with single-request session caching and timeout guards."""
 
-    _DEFAULT_TIMEOUT: Final[int] = 10
+    _DEFAULT_TIMEOUT: Final[int] = 8
     _HEADERS: Final[Dict[str, str]] = {"Accept": "application/vnd.github.v3+json"}
 
-    def __init__(self, log: Log, owner: str = "pyapril15", repo: str = "Dictionary") -> None:
+    def __init__(
+        self,
+        log: Log,
+        owner: str = "pyapril15",
+        repo: str = "Dictionary",
+        timeout: int = _DEFAULT_TIMEOUT,
+    ) -> None:
         self._log = log.update
         self._owner = owner
         self._repo = repo
+        self._timeout = timeout
         self._releases_url = f"https://api.github.com/repos/{owner}/{repo}/releases"
-        self._log.debug(f"GitHubUpdateService initialized for {owner}/{repo}")
+        self._cached_releases: Optional[List[Dict[str, Any]]] = None
+        self._cache_populated = False
+        self._last_error: Optional[str] = None
+        self._log.debug("GitHubUpdateService initialized for %s/%s.", owner, repo)
 
-    def _get_response(self) -> Optional[requests.Response]:
-        """
-        Internal helper to perform the GET request to GitHub.
+    @property
+    def last_error(self) -> Optional[str]:
+        """Return the error message from the most recent failed request, if any."""
+        return self._last_error
 
-        Returns:
-            Optional[requests.Response]: Valid response if successful, else None.
-        """
+    def clear_cache(self) -> None:
+        """Clear the in-memory releases cache so the next call hits GitHub."""
+        self._cached_releases = None
+        self._cache_populated = False
+        self._last_error = None
+
+    def _fetch_releases(self, force_refresh: bool = False) -> Optional[List[Dict[str, Any]]]:
+        """Fetch releases once per session; return None on network/HTTP/parse failure."""
+        if self._cache_populated and not force_refresh:
+            return self._cached_releases
+
+        self._last_error = None
         try:
-            self._log.debug(f"Requesting release data from: {self._releases_url}")
+            self._log.debug("Requesting release data from: %s", self._releases_url)
             response = requests.get(
                 self._releases_url,
                 headers=self._HEADERS,
-                timeout=self._DEFAULT_TIMEOUT
+                timeout=self._timeout,
             )
             response.raise_for_status()
-            return response
-        except requests.RequestException as e:
-            self._log.error(f"GitHub request error: {e}")
-        except Exception as e:
-            self._log.exception(f"Unexpected error during GitHub request: {e}")
+            payload = response.json()
+            if not isinstance(payload, list):
+                self._last_error = "Unexpected GitHub API payload (expected a list)."
+                self._log.error("%s", self._last_error)
+                self._cached_releases = None
+                self._cache_populated = True
+                return None
+
+            self._cached_releases = payload
+            self._cache_populated = True
+            self._log.debug("Retrieved %d releases from GitHub.", len(payload))
+            return payload
+        except requests.Timeout as exc:
+            self._last_error = f"GitHub API request timed out: {exc}"
+            self._log.warning("%s", self._last_error)
+        except requests.RequestException as exc:
+            self._last_error = f"GitHub API request failed: {exc}"
+            self._log.warning("%s", self._last_error)
+        except ValueError as exc:
+            self._last_error = f"Invalid JSON from GitHub API: {exc}"
+            self._log.error("%s", self._last_error)
+
+        self._cached_releases = None
+        self._cache_populated = True
         return None
 
     def get_latest_release(self) -> Optional[Dict[str, Any]]:
-        self._log.info("Fetching latest GitHub release...")
-        response = self._get_response()
-        if response:
-            releases = response.json()
-            self._log.debug(f"{len(releases)} releases retrieved.")
-            return releases[0] if releases else None
-        return None
+        """Return the latest release object, or None if unreachable or no releases exist."""
+        self._log.info("Fetching latest GitHub release.")
+        releases = self._fetch_releases()
+        if not releases:
+            return None
+        return releases[0]
 
-    def get_all_versions(self) -> Set[str]:
-        self._log.info("Fetching all GitHub release versions...")
-        response = self._get_response()
-        if response:
-            releases = response.json()
-            versions = {r["tag_name"].lstrip("v") for r in releases}
-            self._log.debug(f"Available versions: {versions}")
-            return versions
-        return set()
+    def get_all_versions(self) -> Optional[Set[str]]:
+        """Return version tags stripped of leading 'v', or None when the API request failed."""
+        self._log.info("Fetching all GitHub release versions.")
+        releases = self._fetch_releases()
+        if releases is None:
+            return None
 
-    def get_update_info(self) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
-        self._log.info("Retrieving update information...")
+        versions = {
+            release.get("tag_name", "").lstrip("v")
+            for release in releases
+            if release.get("tag_name")
+        }
+        self._log.debug("Available versions: %s", versions)
+        return versions
+
+    def get_update_info(
+        self,
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+        """Return release metadata, first ``.exe`` download URL, and version string."""
+        self._log.info("Retrieving update information.")
         release = self.get_latest_release()
         if not release:
             self._log.warning("No release data available.")
             return None, None, None
 
-        version = release.get("tag_name", "").lstrip("v")
-        self._log.debug(f"Latest version tag: {version}")
+        version = release.get("tag_name", "").lstrip("v") or None
+        self._log.debug("Latest version tag: %s", version)
 
         for asset in release.get("assets", []):
-            name = asset.get("name", "")
-            self._log.debug(f"Examining asset: {name}")
-            if name.endswith(".exe"):
-                url = asset.get("browser_download_url")
-                if url:
-                    self._log.info(f"Executable found: {url}")
-                    return release, url, version
+            asset_name = asset.get("name", "")
+            if asset_name.endswith(".exe"):
+                download_url = asset.get("browser_download_url")
+                if download_url:
+                    self._log.info("Executable asset found: %s", download_url)
+                    return release, download_url, version
 
         self._log.warning("No .exe asset found in latest release.")
         return release, None, version
 
 
 class UpdateUtility:
-    """
-    High-level interface for checking updates and handling version management.
-    """
+    """High-level update coordinator using semantic versioning and offline guards."""
 
-    def __init__(self, config: AppConfig, log: Log) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        log: Log,
+        github_service: Optional[GitHubUpdateService] = None,
+    ) -> None:
         self._config = config
         self._log = log.update
-        self._github_service = GitHubUpdateService(log)
+        self._github_service = github_service or GitHubUpdateService(log)
         self._log.debug("UpdateUtility initialized.")
 
-    def check_for_updates(self, callback: Callable[[Dict[str, Any], str, Tuple[str, str]], None]) -> None:
-        """
-        Check for a new version and invoke callback if available.
+    def check_for_updates(self, callback: UpdateCallback) -> Dict[str, Any]:
+        """Check for a newer release and invoke ``callback`` if one is available.
 
-        Args:
-            callback (Callable): Function to execute if update is found.
+        Returns a structured status dictionary describing the outcome.
         """
+        current_version = self._config.app_version
+        result: Dict[str, Any] = {
+            "status": "unknown",
+            "update_available": False,
+            "current_version": current_version,
+            "latest_version": None,
+            "download_url": None,
+            "release": None,
+            "error": None,
+        }
+
         try:
-            current_version = self._config.app_version
-            self._log.info(f"Checking for updates (current version: {current_version})")
+            self._log.info("Checking for updates (current version: %s).", current_version)
+            release, download_url, latest_version = self._github_service.get_update_info()
+            result["release"] = release
+            result["download_url"] = download_url
+            result["latest_version"] = latest_version
 
-            release, url, latest_version = self._github_service.get_update_info()
-            if not url:
-                self._log.warning("No downloadable update found.")
-                return
+            if release is None:
+                result["status"] = (
+                    "error" if self._github_service.last_error else "no_releases"
+                )
+                result["error"] = self._github_service.last_error
+                return result
 
-            if latest_version and latest_version > current_version:
-                self._log.info(f"Update available: {latest_version}")
-                callback(release, url, (current_version, latest_version))
-            else:
-                self._log.info("Application is up-to-date.")
-        except Exception as e:
-            self._log.exception(f"Update check failed: {e}")
+            if not latest_version:
+                result["status"] = "invalid_release"
+                result["error"] = "Latest release is missing a valid tag_name."
+                self._log.warning("%s", result["error"])
+                return result
+
+            if not is_newer_version(latest_version, current_version):
+                result["status"] = "up_to_date"
+                self._log.info("Application is up to date (%s).", current_version)
+                return result
+
+            if not download_url:
+                result["status"] = "missing_asset"
+                result["error"] = f"Release {latest_version} does not contain a .exe asset."
+                self._log.warning("%s", result["error"])
+                return result
+
+            result["status"] = "update_available"
+            result["update_available"] = True
+            self._log.info("Update available: %s -> %s", current_version, latest_version)
+            callback(release, download_url, (current_version, latest_version))
+            return result
+        except Exception as exc:
+            self._log.exception("Update check failed: %s", exc)
+            result["status"] = "error"
+            result["error"] = str(exc)
+            return result
 
     def is_version_discontinued(self) -> bool:
-        """
-        Check if the current version is no longer supported.
+        """Return True only when GitHub responds with releases that exclude current version.
 
-        Returns:
-            bool: True if the current version is not listed on GitHub.
+        Returns False on network/HTTP failures or empty release lists so the app
+        still opens normally when offline.
         """
         try:
             current_version = self._config.app_version
-            self._log.info(f"Verifying if version {current_version} is discontinued...")
+            self._log.info("Checking whether version %s is discontinued.", current_version)
 
-            versions = self._github_service.get_all_versions()
-            discontinued = current_version not in versions
+            available_versions = self._github_service.get_all_versions()
+            if available_versions is None:
+                self._log.warning(
+                    "Skipping discontinued check because GitHub API could not be reached."
+                )
+                return False
 
+            if not available_versions:
+                self._log.info("No published releases found; treating version as active.")
+                return False
+
+            discontinued = current_version.lstrip("v") not in available_versions
             if discontinued:
-                self._log.warning(f"Version {current_version} is discontinued.")
+                self._log.warning("Version %s is discontinued.", current_version)
             else:
-                self._log.info("Version is still supported.")
-
+                self._log.info("Version %s is still supported.", current_version)
             return discontinued
-        except Exception as e:
-            self._log.exception(f"Discontinued version check failed: {e}")
+        except Exception as exc:
+            self._log.exception("Discontinued version check failed: %s", exc)
             return False
 
-    def update_for_discontinued(self, callback: Callable[[Dict[str, Any], str, Tuple[str, str]], None]) -> None:
-        """
-        Force update path when current version is obsolete or unsupported.
+    def update_for_discontinued(self, callback: UpdateCallback) -> bool:
+        """Trigger ``callback`` for a discontinued version.
 
-        Args:
-            callback (Callable): Function to invoke for update process.
+        Returns True if the update dialog callback was invoked, or False if no
+        downloadable update could be retrieved.
         """
         try:
             current_version = self._config.app_version
-            self._log.info(f"Attempting update for discontinued version {current_version}...")
+            self._log.info("Resolving forced update for version %s.", current_version)
 
-            release, url, latest_version = self._github_service.get_update_info()
-            if not url:
-                self._log.critical("No valid update found. Exiting application.")
-                sys.exit(1)
+            release, download_url, latest_version = self._github_service.get_update_info()
+            if not release or not download_url or not latest_version:
+                self._log.critical("No downloadable update found for discontinued version.")
+                return False
 
-            callback(release, url, (current_version, latest_version))
-        except Exception as e:
-            self._log.exception(f"Critical update failure: {e}")
-            sys.exit(1)
+            callback(release, download_url, (current_version, latest_version))
+            return True
+        except Exception as exc:
+            self._log.exception("Failed to initiate forced update: %s", exc)
+            return False

@@ -1,0 +1,5 @@
+-r requirements.txt
+
+# Testing and linting
+pytest>=8.3.0
+ruff>=0.8.0

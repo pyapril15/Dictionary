@@ -1,7 +1,4 @@
-"""
-Configuration Manager - Handles all application settings, paths, and environment setup.
-Implements robust Singleton and full OOP design with abstraction and encapsulation.
-"""
+"""Application configuration, path resolution, and runtime directory setup."""
 
 import os
 import sys
@@ -10,221 +7,234 @@ from pathlib import Path
 from typing import Dict
 
 from src.utils.meta import SingletonMeta
+from src.version import __version__
 
 
 class ConfigurationNotInitializedError(Exception):
-    """
-    Raised when a configuration property is accessed before initialization.
-    """
-    pass
+    """Raised when a runtime path property is accessed before ensure_structure()."""
 
 
 class AbstractConfigManager(ABC):
+    """Abstract interface for application configuration."""
+
+    @property
+    @abstractmethod
+    def app_name(self) -> str:
+        """Return the application display name."""
+
+    @property
+    @abstractmethod
+    def app_version(self) -> str:
+        """Return the current application version string."""
+
+    @property
+    @abstractmethod
+    def developer(self) -> str:
+        """Return the application author name."""
+
+    @property
+    @abstractmethod
+    def base_dir(self) -> Path:
+        """Return the project root or bundled resource root directory."""
+
+    @property
+    @abstractmethod
+    def exe_dir(self) -> Path:
+        """Return the resolved path of the running script or executable."""
+
+    @property
+    @abstractmethod
+    def runtime_dir(self) -> Path:
+        """Return the root directory for writable runtime data and logs."""
+
+    @property
+    @abstractmethod
+    def data_dir(self) -> Path:
+        """Return the directory holding dictionary cache data."""
+
+    @property
+    @abstractmethod
+    def logs_dir(self) -> Path:
+        """Return the directory holding rotating log files."""
+
+    @property
+    @abstractmethod
+    def dictionary_file(self) -> Path:
+        """Return the path to the local JSON dictionary cache file."""
+
+    @property
+    @abstractmethod
+    def app_icon_path(self) -> str:
+        """Return the path to the application icon file."""
+
+    @property
+    @abstractmethod
+    def search_icon_path(self) -> str:
+        """Return the path to the search button icon file."""
+
+    @property
+    @abstractmethod
+    def stylesheet(self) -> str:
+        """Return the path to the Qt stylesheet file."""
+
+    @property
+    @abstractmethod
+    def debug_mode(self) -> bool:
+        """Return True when running from source instead of a frozen binary."""
+
+    @property
+    @abstractmethod
+    def default_theme(self) -> str:
+        """Return the default UI theme identifier."""
+
+    @property
+    @abstractmethod
+    def all_log_files(self) -> Dict[str, Path]:
+        """Return a copy of the mapping from log category name to file path."""
+
+
+def resolve_runtime_dir(base_dir: Path, is_frozen: bool) -> Path:
+    """Compute the writable runtime directory for dev or frozen execution.
+
+    Falls back to the user's home directory if LOCALAPPDATA is unset or empty
+    while running as a frozen executable.
     """
-    Abstract base class enforcing interface for application configuration.
-    Promotes loose coupling and strict access control.
-    """
+    if not is_frozen:
+        return base_dir
 
-    @property
-    @abstractmethod
-    def app_name(self) -> str: pass
-
-    @property
-    @abstractmethod
-    def app_version(self) -> str: pass
-
-    @property
-    @abstractmethod
-    def developer(self) -> str: pass
-
-    @property
-    @abstractmethod
-    def base_dir(self) -> Path: pass
-
-    @property
-    @abstractmethod
-    def exe_dir(self) -> Path: pass
-
-    @property
-    @abstractmethod
-    def runtime_dir(self) -> Path: pass
-
-    @property
-    @abstractmethod
-    def data_dir(self) -> Path: pass
-
-    @property
-    @abstractmethod
-    def logs_dir(self) -> Path: pass
-
-    @property
-    @abstractmethod
-    def dictionary_file(self) -> Path: pass
-
-    @property
-    @abstractmethod
-    def app_icon_path(self) -> str: pass
-
-    @property
-    @abstractmethod
-    def search_icon_path(self) -> str: pass
-
-    @property
-    @abstractmethod
-    def stylesheet(self) -> str: pass
-
-    @property
-    @abstractmethod
-    def debug_mode(self) -> bool: pass
-
-    @property
-    @abstractmethod
-    def all_log_files(self) -> Dict[str, Path]: pass
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    root_dir = Path(local_app_data) if local_app_data else Path.home()
+    return root_dir / "DictionaryApp"
 
 
 class _ConfigManager(AbstractConfigManager, metaclass=SingletonMeta):
-    """
-    Concrete implementation of application configuration.
-    Sets up paths, environment details, and ensures directory structure.
-    Structure creation must be triggered explicitly via ensure_structure().
-    """
+    """Singleton configuration manager for paths, metadata, and runtime setup."""
 
     def __init__(self) -> None:
-        if hasattr(self, "_initialized"):
+        if getattr(self, "_initialized", False):
             return
 
-        self.__is_frozen = getattr(sys, 'frozen', False)
-        self.__structure_ready = False
+        self._is_frozen = bool(getattr(sys, "frozen", False))
+        self._structure_ready = False
 
-        self.__initialize_paths()
-        self.__initialize_metadata()
+        self._initialize_paths()
+        self._initialize_metadata()
 
-        self.__initialized = True
+        self._initialized = True
 
-    def __initialize_paths(self) -> None:
-        self.__base_dir = Path(__file__).resolve().parent.parent.parent
-        self.__exe_dir = Path(sys.argv[0]).resolve()
-        self.__resources_dir = self.__base_dir / "resources"
-        self.__app_icon_path = self.__resources_dir / "icons" / "app_icon.ico"
-        self.__search_icon_path = self.__resources_dir / "icons" / "search_icon.svg"
-        self.__stylesheet_path = self.__resources_dir / "styles" / "stylesheet.qss"
+    def _initialize_paths(self) -> None:
+        self._base_dir = Path(__file__).resolve().parent.parent.parent
+        self._exe_dir = Path(sys.executable if self._is_frozen else sys.argv[0]).resolve()
+        self._resources_dir = self._base_dir / "resources"
+        self._app_icon_path = self._resources_dir / "icons" / "app_icon.ico"
+        self._search_icon_path = self._resources_dir / "icons" / "search_icon.svg"
+        self._stylesheet_path = self._resources_dir / "styles" / "stylesheet.qss"
 
-        self.__runtime_dir = (
-            Path(os.getenv("LOCALAPPDATA", Path.home())) / "DictionaryApp"
-            if self.__is_frozen else self.__base_dir
-        )
-        self.__data_dir = self.__runtime_dir / "data"
-        self.__logs_dir = self.__runtime_dir / "logs"
-        self.__dictionary_file = self.__data_dir / "dictionary.json"
+        self._runtime_dir = resolve_runtime_dir(self._base_dir, self._is_frozen)
+        self._data_dir = self._runtime_dir / "data"
+        self._logs_dir = self._runtime_dir / "logs"
+        self._dictionary_file = self._data_dir / "dictionary.json"
 
-        self.__log_files: Dict[str, Path] = {
-            "app": self.__logs_dir / "app.log",
-            "dictionary": self.__logs_dir / "dictionary.log",
-            "logic": self.__logs_dir / "logic.log",
-            "update": self.__logs_dir / "update.log",
-            "config": self.__logs_dir / "config.log",
+        self._log_files: Dict[str, Path] = {
+            "app": self._logs_dir / "app.log",
+            "dictionary": self._logs_dir / "dictionary.log",
+            "logic": self._logs_dir / "logic.log",
+            "update": self._logs_dir / "update.log",
+            "config": self._logs_dir / "config.log",
         }
 
-    def __initialize_metadata(self) -> None:
-        self.__app_name = "Dictionary"
-        self.__app_version = "1.0.0"
-        self.__developer = "Praveen Yadav"
-        self.__debug_mode = not self.__is_frozen
-        self.__default_theme = "light"
+    def _initialize_metadata(self) -> None:
+        self._app_name = "Dictionary"
+        self._app_version = __version__
+        self._developer = "Praveen Yadav"
+        self._debug_mode = not self._is_frozen
+        self._default_theme = "light"
 
     def ensure_structure(self) -> None:
-        """
-        Explicitly creates required runtime folders and files.
-        Must be called before accessing runtime paths.
-        """
-        self.__data_dir.mkdir(parents=True, exist_ok=True)
-        self.__logs_dir.mkdir(parents=True, exist_ok=True)
+        """Create required runtime directories, default cache file, and log files."""
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        self._logs_dir.mkdir(parents=True, exist_ok=True)
 
-        if not self.__dictionary_file.exists():
-            self.__dictionary_file.write_text('{}', encoding='utf-8')
+        if not self._dictionary_file.exists():
+            self._dictionary_file.write_text("{}", encoding="utf-8")
 
-        for path in self.__log_files.values():
-            path.touch(exist_ok=True)
+        for log_path in self._log_files.values():
+            log_path.touch(exist_ok=True)
 
-        self.__structure_ready = True
+        self._structure_ready = True
 
-    def __check_initialized(self):
-        if not self.__structure_ready:
+    def _check_initialized(self) -> None:
+        if not self._structure_ready:
             raise ConfigurationNotInitializedError(
                 "Configuration structure not initialized. Call `ensure_structure()` first."
             )
 
-    # === Public Property Getters ===
-
     @property
     def app_name(self) -> str:
-        return self.__app_name
+        return self._app_name
 
     @property
     def app_version(self) -> str:
-        return self.__app_version
+        return self._app_version
 
     @property
     def developer(self) -> str:
-        return self.__developer
+        return self._developer
 
     @property
     def base_dir(self) -> Path:
-        return self.__base_dir
+        return self._base_dir
 
     @property
     def exe_dir(self) -> Path:
-        return self.__exe_dir
+        return self._exe_dir
 
     @property
     def runtime_dir(self) -> Path:
-        self.__check_initialized()
-        return self.__runtime_dir
+        self._check_initialized()
+        return self._runtime_dir
 
     @property
     def data_dir(self) -> Path:
-        self.__check_initialized()
-        return self.__data_dir
+        self._check_initialized()
+        return self._data_dir
 
     @property
     def logs_dir(self) -> Path:
-        self.__check_initialized()
-        return self.__logs_dir
+        self._check_initialized()
+        return self._logs_dir
 
     @property
     def dictionary_file(self) -> Path:
-        self.__check_initialized()
-        return self.__dictionary_file
+        self._check_initialized()
+        return self._dictionary_file
 
     @property
     def app_icon_path(self) -> str:
-        return str(self.__app_icon_path)
+        return str(self._app_icon_path)
 
     @property
     def search_icon_path(self) -> str:
-        return str(self.__search_icon_path)
+        return str(self._search_icon_path)
 
     @property
     def stylesheet(self) -> str:
-        return str(self.__stylesheet_path)
+        return str(self._stylesheet_path)
 
     @property
     def debug_mode(self) -> bool:
-        return self.__debug_mode
+        return self._debug_mode
 
     @property
     def default_theme(self) -> str:
-        return self.__default_theme
+        return self._default_theme
 
     @property
     def all_log_files(self) -> Dict[str, Path]:
-        self.__check_initialized()
-        return self.__log_files.copy()
+        self._check_initialized()
+        return self._log_files.copy()
 
 
-class AppConfig(_ConfigManager):
-    """
-    Public-facing application config access point.
-    Provides safe, read-only interface to app configuration.
-    """
-    pass
+# Alias directly to _ConfigManager so AppConfig() and _ConfigManager() share
+# a single entry in SingletonMeta.__instances.
+AppConfig = _ConfigManager

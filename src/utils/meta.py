@@ -1,3 +1,5 @@
+"""Metaclasses shared across backend services and Qt widgets."""
+
 from abc import ABCMeta
 from threading import Lock
 from typing import Dict
@@ -6,10 +8,8 @@ from PySide6.QtCore import QObject
 
 
 class SingletonMeta(ABCMeta):
-    """
-    Thread-safe Singleton metaclass compatible with ABC.
-    Ensures only one instance of a class exists across the app lifecycle.
-    """
+    """Thread-safe Singleton metaclass compatible with ABC."""
+
     __instances: Dict[type, object] = {}
     __lock: Lock = Lock()
 
@@ -20,7 +20,18 @@ class SingletonMeta(ABCMeta):
                 cls.__instances[cls] = instance
         return cls.__instances[cls]
 
+    @classmethod
+    def reset_instance(mcs, target_class: type) -> None:
+        """Remove a cached singleton instance (intended for isolated tests)."""
+        with mcs.__lock:
+            mcs.__instances.pop(target_class, None)
+
+    @classmethod
+    def get_cached_instances(mcs) -> Dict[type, object]:
+        """Return a shallow copy of cached singleton instances."""
+        with mcs.__lock:
+            return dict(mcs.__instances)
+
 
 class MetaQObjectABC(type(QObject), ABCMeta):
-    """Resolves metaclass conflicts between PySide6's QObject and Python's ABC."""
-    pass
+    """Resolve metaclass conflicts between PySide6 QObject and Python ABC."""

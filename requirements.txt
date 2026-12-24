@@ -1,22 +1,9 @@
-altgraph==0.17.4
-certifi==2025.1.31
-charset-normalizer==3.4.1
-click==8.1.8
-colorama==0.4.6
-idna==3.10
-joblib==1.4.2
-nltk==3.9.1
-packaging==24.2
-pefile==2023.2.7
-pyinstaller==6.12.0
-pyinstaller-hooks-contrib==2025.2
-PySide6==6.9.0
-PySide6_Addons==6.9.0
-PySide6_Essentials==6.9.0
-pywin32-ctypes==0.2.3
-regex==2024.11.6
-requests==2.32.3
-setuptools==78.1.0
-shiboken6==6.9.0
-tqdm==4.67.1
-urllib3==2.3.0
+# Direct runtime dependencies
+# Ranges allow installing compatible wheels across Python 3.10-3.14 (PySide6 <6.10.1 excludes 3.14).
+PySide6>=6.9.0
+nltk>=3.9.1
+requests>=2.32.3
+packaging>=24.2
+
+# Packaging
+pyinstaller>=6.12.0
